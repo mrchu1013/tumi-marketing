@@ -75,21 +75,41 @@ function appendRow_(sheetName, row) {
   sh.appendRow(headers.map(function (h) { return row[h] !== undefined ? row[h] : ''; }));
 }
 
-// 디스코드 알림. 실패해도 요청 저장은 그대로 성공 처리합니다(시트에는 이미 들어감).
+// 디스코드 알림. 요청 내용은 txt 파일로 첨부합니다(블로그 자동발행 도구에 그대로 올리는 원고).
+// 실패해도 요청 저장은 그대로 성공 처리합니다(시트에는 이미 들어감).
 function notifyDiscord_(type, fields, text, fileCount, folderUrl) {
   if (!DISCORD_WEBHOOK_URL) return;
-  const head = '📩 **[투미 ' + type + ' 요청] ' + fields['구역명'] + ' / ' + fields['담당자'] + '**\n'
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmm');
+  const fileName = (type + '요청_' + fields['구역명'] + '_' + stamp).replace(/[\/:*?"<>|\s]+/g, '_') + '.txt';
+  const content = '📩 **[투미 ' + type + ' 요청] ' + fields['구역명'] + ' / ' + fields['담당자'] + '**\n'
+    + '📄 요청 내용: 첨부한 `' + fileName + '`' + (type === '블로그' ? ' (블로그 자동발행에 바로 올리면 됩니다)' : '') + '\n'
     + (folderUrl ? '📷 첨부 ' + fileCount + '개: ' + folderUrl + '\n' : '')
-    + '📋 시트: ' + SpreadsheetApp.getActiveSpreadsheet().getUrl() + '\n\n';
-  let body = String(text || '');
-  const room = 1990 - head.length;               // 디스코드 메시지 한도 2000자
-  if (body.length > room) body = body.slice(0, room - 20) + '\n…(나머지는 시트에서)';
+    + '📋 시트: ' + SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  // UTF-8 BOM을 붙여 메모장·블로그 도구 어디서 열어도 한글이 깨지지 않게 합니다.
+  const txt = Utilities.newBlob('﻿' + requestTxt_(type, fields, text), 'text/plain; charset=utf-8', fileName);
   try {
-    UrlFetchApp.fetch(DISCORD_WEBHOOK_URL, {
-      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      payload: JSON.stringify({ username: '투미 마케팅 요청', content: head + body, allowed_mentions: { parse: [] } })
+    const res = UrlFetchApp.fetch(DISCORD_WEBHOOK_URL, {
+      method: 'post', muteHttpExceptions: true,
+      payload: {
+        payload_json: JSON.stringify({ username: '투미 마케팅 요청', content: content, allowed_mentions: { parse: [] } }),
+        'files[0]': txt
+      }
     });
+    if (res.getResponseCode() >= 300) console.warn('디스코드 알림 실패: ' + res.getResponseCode() + ' ' + res.getContentText());
   } catch (err) { console.warn('디스코드 알림 실패: ' + err); }
+}
+
+// 블로그 원고용 txt. 첫 줄이 글 제목, 항목마다 빈 줄로 구분합니다.
+// 체크박스·연락용 칸처럼 글에 들어가면 안 되는 항목은 뺍니다.
+const TXT_SKIP = ['담당자', '사실 확인', '사진 카톡 전송', '사진·동영상 링크', '사진·영상 링크'];
+function requestTxt_(type, fields, text) {
+  const lines = [fields['구역명'] + (type === '블로그' ? ' 재개발 블로그 원고 자료' : ' 쇼츠 대본 자료'), ''];
+  Object.keys(fields).forEach(function (k) {
+    const v = String(fields[k] || '').trim();
+    if (!v || TXT_SKIP.indexOf(k) !== -1) return;
+    lines.push('■ ' + k, v, '');
+  });
+  return lines.length > 2 ? lines.join('\r\n') : String(text || '');
 }
 
 function rootFolder_() {
@@ -110,4 +130,10 @@ function testRequest() {
     files: [{ name: '테스트.txt', type: 'text/plain', data: Utilities.base64Encode('첨부 테스트', Utilities.Charset.UTF_8) }]
   }) } });
   Logger.log(res.getContent());
+}
+
+// 디스코드 txt 첨부만 따로 시험: 편집기에서 실행하면 디스코드에 테스트 알림+txt 가 옵니다(시트에는 안 들어감).
+function testDiscordTxt() {
+  notifyDiscord_('블로그', { '담당자': '테스트', '구역명': '테스트구역', '사업진행 상세현황': '관리처분인가 후 이주 진행 중',
+    '구역 특장점': '역세권, 대단지', '사실 확인': '확인함' }, '', 0, '');
 }
